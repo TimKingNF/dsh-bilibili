@@ -71,5 +71,7 @@
         framesDir: ''
         # 输出模板文件路径（留空 = 内置 templates/summary.md；可指向自己的模板）
         summaryTemplate: ''
+        # 使用说明投递方式：auto(默认；宿主有 skills 服务就注册 runtime skill，不占 system prompt) | skill(强制 skill，宿主不支持时退回段) | inline(始终写 system prompt 段)
+        guidanceMode: 'auto'
         # 工具整体超时（毫秒）
         timeoutMs: 300000

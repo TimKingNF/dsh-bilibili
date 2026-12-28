@@ -10,6 +10,7 @@ import { formatExtraction, capTranscriptSmart, pickDanmakuPeaks, formatEnvironme
 import { srtTime, clockTime, toSrt, toTimestampedText, toTranscriptMarkdown, writeTranscriptFiles } from "../lib/transcript-export.js";
 import { summarizeChecks, ASR_PROVIDERS } from "../lib/envcheck.js";
 import { resolveSectionOrder, LEGACY_SECTION_ORDER } from "../lib/prompt.js";
+import { planGuidance, SKILL_NAME, SKILL_DESCRIPTION, GUIDANCE_MODES } from "../lib/guidance.js";
 
 const SUBTITLE_SEGS = [
   { start: 0, end: 5, text: "大家好今天聊聊" },
@@ -477,4 +478,47 @@ test("writeTranscriptFiles：三件产物落盘且 json 形状可被缓存读取
   assert.ok(typeof json.text === "string" && Array.isArray(json.segments), "缓存形状对齐 readTranscriptCache");
   assert.equal(json.total_segments, 2);
   assert.equal(await writeTranscriptFiles(dir, { transcript: { segments: [] } }), null, "空段落不落盘");
+});
+
+test("planGuidance：auto + 有 skills 注册表 → 只注册 skill，不占 system prompt 段", () => {
+  const plan = planGuidance({ mode: "auto", hasSkills: true, template: "TEMPLATE" });
+  assert.equal(plan.mode, "skill");
+  assert.equal(plan.sectionText, "", "skill 模式不再写 system prompt 段");
+  assert.ok(plan.toolHint.includes(SKILL_NAME), "工具描述里留一句路由提示");
+  assert.match(plan.skill.name, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, "skill 名必须是 kebab-case");
+  assert.ok(plan.skill.description.length > 0 && plan.skill.description.length <= 500, "目录 description ≤ 500 字符");
+  assert.deepEqual(plan.skill.invocation, { modelInvocable: true, userInvocable: false }, "只给模型调用");
+  assert.equal(typeof plan.skill.source, "string", "source 是 SkillDefinition 必填字段，缺了注册成功但加载正文会抛错");
+  assert.ok(plan.skill.content.includes("① 指代悬空"), "五类检查清单进正文");
+  assert.ok(plan.skill.content.includes("TEMPLATE"), "输出模板进正文");
+  assert.ok(plan.skill.content.includes("timestamps"), "工具参数速查进正文");
+});
+
+test("planGuidance：没有 skills 服务 → 退回 system prompt 段（0.1.x 兼容）", () => {
+  const plan = planGuidance({ mode: "auto", hasSkills: false, template: "T" });
+  assert.equal(plan.mode, "inline");
+  assert.equal(plan.skill, null);
+  assert.equal(plan.toolHint, "");
+  assert.ok(plan.sectionText.startsWith("Use the bilibili_extract tool"), "段首仍标明用途");
+  assert.ok(plan.sectionText.includes("① 指代悬空"), "五类清单仍在段里");
+  assert.ok(plan.sectionText.includes("T"), "模板仍在段里");
+});
+
+test("guidanceMode：cordis.patch.yml 与双语 README 都列了这个配置项（防文档/配置漂移）", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (name) => readFileSync(new URL("../" + name, import.meta.url), "utf8");
+  assert.ok(/^\s{8}guidanceMode: 'auto'$/m.test(read("cordis.patch.yml")), "patch 层要能覆盖该键");
+  assert.ok(read("README.zh.md").includes("guidanceMode: 'auto'"), "中文 README 配置块");
+  assert.ok(read("README.md").includes("guidanceMode: 'auto'"), "英文 README 配置块");
+  assert.ok(read("README.zh.md").includes("bilibili-video-analyzer"), "中文 README 说明 skill 名");
+  assert.ok(read("README.md").includes("bilibili-video-analyzer"), "英文 README 说明 skill 名");
+});
+
+test("planGuidance：inline 强制内联；skill 在宿主没服务时回落而不是静默丢说明", () => {
+  assert.equal(planGuidance({ mode: "inline", hasSkills: true, template: "T" }).mode, "inline");
+  assert.equal(planGuidance({ mode: "skill", hasSkills: true, template: "T" }).mode, "skill");
+  const forced = planGuidance({ mode: "skill", hasSkills: false, template: "T" });
+  assert.equal(forced.mode, "inline", "没有 skills 服务时必须回落");
+  assert.deepEqual(GUIDANCE_MODES, ["auto", "skill", "inline"]);
+  assert.ok(Buffer.byteLength(SKILL_DESCRIPTION, "utf8") <= 1500, "目录描述别膨胀（500 字符上限下留余量）");
 });

@@ -25,7 +25,7 @@ A DeepSeek Harness tool plugin that gives agents a `bilibili_extract` tool. Send
 
 ## 🚀 Installation
 
-Prerequisites: dsh ≥ 0.1.0-rc.6 (verified on 0.2.1-rc.2), Node 18+, `ffmpeg` on PATH, and `pnpm`.
+Prerequisites: dsh ≥ 0.1.0-rc.6, < 0.5.0 (checked against 0.3.0-rc.5 and 0.4.0-rc.1), Node 18+, `ffmpeg` on PATH, and `pnpm`.
 
 ```sh
 # Option 1: install from GitHub (recommended)
@@ -74,7 +74,7 @@ For richer output formats (study notes, review tables, timelines, Q&A cards, etc
 
 ## 🧠 Recommended workflow (two-pass; prompt-driven is the primary path)
 
-**Frame selection is not keyword guessing** — the main agent uses the analysis prompts injected into the system prompt to read the transcript and decide **which moments are incomplete without the picture**. The built-in "content-completeness check" teaches the agent five gap types — **dangling reference / conclusion without data / unspoken operations / silent demos / visual comparisons** — and asks it to report them explicitly:
+**Frame selection is not keyword guessing** — the main agent uses an on-demand instruction set (a runtime skill by default; see below) to read the transcript and decide **which moments are incomplete without the picture**. Its "content-completeness check" teaches the agent five gap types — **dangling reference / conclusion without data / unspoken operations / silent demos / visual comparisons** — and asks it to report them explicitly:
 
 ```
 ① bilibili_extract(url, extract_frames: false)      # text only: instant, zero download
@@ -88,6 +88,17 @@ For richer output formats (study notes, review tables, timelines, Q&A cards, etc
 > Fallback: only a **single call** (no `timestamps`) uses automatic selection — purely picture-driven: scene changes (sampled pass beyond 20 min) + even-interval backfill. That's insurance for "the model skipped the two-pass flow", with no keyword guessing.
 
 > Precision note: captured frame times may differ from the requested time by up to about ±0.5s (fast seek depends on keyframe spacing), and more after scene alignment and sharp-frame refinement — the exact requested moment is shown per frame as `原始请求` in the report.
+
+### How the guidance is delivered (skill vs system prompt)
+
+The two-pass workflow, the completeness checklist, login/environment notes and the output template are **no longer a permanent system-prompt section** by default. They are registered as a runtime skill, `bilibili-video-analyzer`: the model-facing catalog only carries `name + description` (~120 characters), and the body is loaded on demand through the `skill` tool when a video is actually analyzed.
+
+- **What you save**: the system-prompt section (~4.1 KB, re-sent on every request) drops to zero, and the tool description only gains a one-line routing hint (~180 B). Sessions that never touch video no longer pay for this text.
+- **What it costs**: one extra `skill` call when a video is analyzed; the ~4.4 KB body then lands in that session's history and is billed like any other tool result.
+- **Host compatibility**: on hosts without the skills service (dsh 0.1.x) the plugin falls back to the original system-prompt section, so behaviour is unchanged.
+- **Switch back**: `guidanceMode: 'inline'` forces the permanent section; `guidanceMode: 'skill'` forces the skill (it still falls back to the section when the host cannot register one, so the guidance is never lost entirely).
+
+Byte counts measured 2026-11-09 on dsh 0.2.2-rc.1 (UTF-8).
 
 ---
 
@@ -130,6 +141,7 @@ Defaults live in `cordis.patch.yml`. To change one, append a row with the same i
     visionMaxFrames: 6           # max frames to describe (aligned with maxFrames)
     framesDir: ''                # frame output dir; empty = system temp/dsh-bilibili/<bvid>
     summaryTemplate: ''          # template path; empty = bundled templates/summary.md
+    guidanceMode: 'auto'         # guidance delivery: auto (default; runtime skill when the host has skills) | skill | inline (always a system-prompt section)
     timeoutMs: 300000            # overall tool timeout (ms)
 ```
 
@@ -215,10 +227,14 @@ The three tiers are Qwen3-VL-first: low Qwen3-VL-2B, mid Qwen3-VL-4B (default), 
 ```
 dsh-bilibili/
 ├── lib/
-│   ├── index.js        # Cordis plugin entry: tool registration + system prompt + config schema
+│   ├── index.js        # Cordis plugin entry: tool registration + guidance delivery + config schema
+│   ├── guidance.js     # guidance text + delivery mode (runtime skill / system-prompt section)
+│   ├── prompt.js       # system-prompt slot resolution (0.2.x central allocation, 0.1.x legacy fallback)
 │   ├── extractor.js    # extraction layer: Bilibili API + downloads + scene detection + ffmpeg capture
+│   ├── transcript-export.js  # transcript persistence: SRT / timestamped Markdown / JSON cache
 │   ├── keyframes.js    # pure functions: automatic frame selection (picture-driven), time formatting
 │   └── format.js       # pure functions: extraction result → model-facing text digest
+├── scripts/              # local CLIs: export a transcript, capture frames per look
 ├── templates/summary.md  # bundled default output template (replaceable)
 ├── test/                 # unit tests (node --test)
 ├── cordis.patch.yml      # bundle patch layer (recognized by the plugin system)

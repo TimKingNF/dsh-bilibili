@@ -25,7 +25,7 @@ DeepSeek Harness 工具插件：给 Agent 添加 `bilibili_extract` 工具。发
 
 ## 🚀 安装
 
-前置：dsh ≥ 0.1.0-rc.6（已在 0.2.1-rc.2 实测通过）、Node 18+、`ffmpeg` 在 PATH 中、`pnpm`。
+前置：dsh ≥ 0.1.0-rc.6 且 < 0.5.0（已按 0.3.0-rc.5 与 0.4.0-rc.1 宿主核对）、Node 18+、`ffmpeg` 在 PATH 中、`pnpm`。
 
 ```sh
 # 方式一：从 GitHub 安装（推荐）
@@ -86,7 +86,7 @@ dsh plugin --profile web add ./dsh-bilibili
 
 ## 🧠 推荐工作流（两段式，主路径：提示词驱动）
 
-**抓帧不是靠关键词自动猜，而是由主 Agent 用系统提示里的一套分析提示词，读完文稿后自己判断**哪些位置「离开画面就不完整」、必须看画面。系统提示内置的「内容完整性检查」教模型找五类信息缺失——**指代悬空 / 结论先行 / 操作无口述 / 无声演示 / 视觉对比**，并显式回报：
+**抓帧不是靠关键词自动猜，而是由主 Agent 用一套按需加载的分析说明（默认是 runtime skill，见下）读完文稿后自己判断**哪些位置「离开画面就不完整」、必须看画面。这套说明里的「内容完整性检查」教模型找五类信息缺失——**指代悬空 / 结论先行 / 操作无口述 / 无声演示 / 视觉对比**，并显式回报：
 
 ```
 ① bilibili_extract(url, extract_frames: false)      # 只拿文字，秒级、零下载
@@ -98,6 +98,17 @@ dsh plugin --profile web add ./dsh-bilibili
 > 兜底：**单次调用**（不传 `timestamps`）时，插件才用自动选帧——纯画面信号：场景切换（>20 分钟抽样式）+ 均匀间隔。这是给「模型没走两段式」时的保险，不包含任何关键词猜测。
 
 > 精度说明：帧实际时间与请求时间可能存在最多约 ±0.5s 偏差（快速 seek 依赖关键帧间隔），叠加场景对齐与清晰帧精修后偏差更大——精确时刻以报告中的「原始请求」标注为准。
+
+### 说明的投递方式（skill / 系统提示）
+
+两段式流程、「内容完整性检查」清单、登录与环境说明、输出模板——这些说明默认**不再常驻 system prompt**，而是注册成 runtime skill `bilibili-video-analyzer`：模型目录里只占 `name + 描述`（约 120 字符），正文由模型在真要分析视频时用 `skill` 工具按需加载。
+
+- **省在哪**：system prompt 段（约 4.1 KB，每个请求都重发）降到 0，工具描述只多一句路由提示（约 180 B）。不看视频的会话从此不为这套说明付费。
+- **代价**：真分析视频时多一次 `skill` 调用；正文约 4.4 KB，加载后作为工具结果进入该会话历史，之后按普通历史计费。
+- **宿主兼容**：没有 skills 服务的老宿主（dsh 0.1.x）自动退回原来的 system prompt 段，行为不变。
+- **想改回去**：`guidanceMode: 'inline'` 强制常驻段；`guidanceMode: 'skill'` 强制 skill（宿主不支持时仍退回段，避免说明彻底丢失）。
+
+字节数为 2026-11-09 在本机 dsh 0.2.2-rc.1 实测（UTF-8）。
 
 ---
 
@@ -140,6 +151,7 @@ dsh plugin --profile web add ./dsh-bilibili
     visionMaxFrames: 6           # 最多描述几张帧（与 maxFrames 对齐）
     framesDir: ''                # 帧图输出目录，留空 = 系统临时目录/dsh-bilibili/<bvid>
     summaryTemplate: ''          # 输出模板路径，留空 = 内置 templates/summary.md
+    guidanceMode: 'auto'         # 使用说明投递方式：auto(默认,有 skills 服务就注册 runtime skill) | skill(强制) | inline(始终写 system prompt 段)
     timeoutMs: 300000            # 工具整体超时（毫秒）
 ```
 
@@ -225,10 +237,14 @@ llama-server -m qwen3-vl-8b-q4_k_m.gguf --mmproj mmproj-qwen3-vl-8b.gguf --port 
 ```
 dsh-bilibili/
 ├── lib/
-│   ├── index.js        # Cordis 插件入口：注册工具 + 系统提示指引 + 配置 schema
+│   ├── index.js        # Cordis 插件入口：注册工具 + 使用说明投递 + 配置 schema
+│   ├── guidance.js     # 使用说明正文 + 投递方式（runtime skill / system prompt 段）
+│   ├── prompt.js       # system prompt 段位解析（0.2.x 中央分配槽位，0.1.x 回退旧槽位）
 │   ├── extractor.js    # 提取层：B站 API + 下载模块 + 场景检测 + ffmpeg 抓帧
+│   ├── transcript-export.js  # 文稿落盘：SRT / 带时间戳 Markdown / JSON 缓存
 │   ├── keyframes.js    # 纯函数：自动选帧（纯画面信号）、时间格式化
 │   └── format.js       # 纯函数：提取结果 → 模型可见文本摘要
+├── scripts/              # 本地 CLI：导出逐句文稿、按套抓帧出报告
 ├── templates/summary.md  # 内置默认输出模板（可替换）
 ├── test/                 # 单元测试（node --test）
 ├── cordis.patch.yml      # bundle 补丁层（被插件系统识别）
